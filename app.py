@@ -3,21 +3,46 @@ import pandas as pd
 import streamlit as st
 from streamlit_gsheets import GSheetsConnection
 
-st.set_page_config(page_title="Dart Rangliste", page_icon="🎯", layout="centered")
+st.set_page_config(page_title="HGF Dart Rangliste", layout="centered")
+
+# Klubfarver fra dine billeder: Dyb Blå (#001489) og Klar Rød (#F50A14)
+HGF_BLAA = "#001489"
+HGF_ROED = "#F50A14"
 
 st.markdown(
-    """
+    f"""
     <style>
-    .stButton button {
+    @import url('https://fonts.googleapis.com/css2?family=Archivo+Black&display=swap');
+
+    .hgf-header {{
+        font-family: 'Archivo Black', Impact, sans-serif;
+        font-size: 3.2rem;
+        font-weight: 900;
+        text-transform: uppercase;
+        letter-spacing: -1.5px;
+        line-height: 1.05;
+        color: {HGF_BLAA};
+        margin-bottom: 0.2rem;
+        text-shadow: 3px 3px 0px {HGF_ROED};
+    }}
+    .hgf-sub {{
+        font-size: 0.95rem;
+        letter-spacing: 3px;
+        text-transform: uppercase;
+        color: {HGF_ROED};
+        margin-bottom: 1.4rem;
+        font-weight: 800;
+    }}
+    .stButton button {{
         min-height: 46px;
         font-weight: 600;
-    }
+    }}
     </style>
+    <div class="hgf-header">HGF DART RANGLISTE</div>
+    <div class="hgf-sub">Klubmesterskab &amp; Udfordringer</div>
     """,
     unsafe_allow_html=True,
 )
-
-st.title("🎯 Dartklubbens Rangliste")
 
 # Forbindelse til Google Sheets
 conn = st.connection("gsheets", type=GSheetsConnection)
@@ -25,14 +50,21 @@ conn = st.connection("gsheets", type=GSheetsConnection)
 
 def indlaes_rangliste():
     df = conn.read(worksheet="Rangliste", ttl=0)
-    if df.empty or "Spiller_ID" not in df.columns:
-        return pd.DataFrame(columns=["Spiller_ID", "Placering", "Navn"])
-    df = df.dropna(how="all")
+    kolonner = ["Spiller_ID", "Placering", "Navn"]
+    if df is None or df.empty or "Spiller_ID" not in df.columns:
+        return pd.DataFrame(columns=kolonner)
+
+    df = df.dropna(subset=["Spiller_ID", "Navn"]).copy()
     if df.empty:
-        return pd.DataFrame(columns=["Spiller_ID", "Placering", "Navn"])
+        return pd.DataFrame(columns=kolonner)
+
+    df["Spiller_ID"] = pd.to_numeric(df["Spiller_ID"], errors="coerce")
+    df["Placering"] = pd.to_numeric(df["Placering"], errors="coerce")
+    df = df.dropna(subset=["Spiller_ID", "Placering"])
+
     df["Spiller_ID"] = df["Spiller_ID"].astype(int)
     df["Placering"] = df["Placering"].astype(int)
-    df["Navn"] = df["Navn"].astype(str)
+    df["Navn"] = df["Navn"].astype(str).str.strip()
     return df.sort_values("Placering").reset_index(drop=True)
 
 
@@ -40,6 +72,10 @@ def gem_rangliste(df):
     df = df.sort_values("Placering").reset_index(drop=True)
     if not df.empty:
         df["Placering"] = range(1, len(df) + 1)
+    else:
+        df = pd.DataFrame(columns=["Spiller_ID", "Placering", "Navn"])
+    # Ryd arket først, så slettede rækker ikke efterlader "spøgelsesdata" i bunden
+    conn.clear(worksheet="Rangliste")
     conn.update(worksheet="Rangliste", data=df)
 
 
@@ -53,20 +89,27 @@ def indlaes_kampe():
         "Modstander_Navn",
         "Vinder",
     ]
-    if df.empty or "Dato" not in df.columns:
+    if df is None or df.empty or "Dato" not in df.columns:
         return pd.DataFrame(columns=kolonner)
-    df = df.dropna(how="all")
+
+    df = df.dropna(subset=["Dato", "Udfordrer_ID", "Modstander_ID"]).copy()
     if df.empty:
         return pd.DataFrame(columns=kolonner)
+
+    df["Udfordrer_ID"] = pd.to_numeric(df["Udfordrer_ID"], errors="coerce")
+    df["Modstander_ID"] = pd.to_numeric(df["Modstander_ID"], errors="coerce")
+    df = df.dropna(subset=["Udfordrer_ID", "Modstander_ID"])
+
     df["Udfordrer_ID"] = df["Udfordrer_ID"].astype(int)
     df["Modstander_ID"] = df["Modstander_ID"].astype(int)
-    return df
+    return df.reset_index(drop=True)
 
 
 def gem_kamp(ny_kamp_dict):
     kampe_df = indlaes_kampe()
     ny_raekke = pd.DataFrame([ny_kamp_dict])
     kampe_df = pd.concat([kampe_df, ny_raekke], ignore_index=True)
+    conn.clear(worksheet="Kampe")
     conn.update(worksheet="Kampe", data=kampe_df)
 
 
@@ -87,7 +130,10 @@ with st.sidebar:
             rent_navn = nyt_navn.strip()
             if not rent_navn:
                 st.warning("Skriv et navn først.")
-            elif rent_navn.lower() in rangliste_df["Navn"].str.lower().values:
+            elif (
+                not rangliste_df.empty
+                and rent_navn.lower() in rangliste_df["Navn"].str.lower().values
+            ):
                 st.error("Der findes allerede en spiller med det navn.")
             else:
                 nyt_id = (
@@ -166,7 +212,6 @@ with tab_rangliste:
             "Ranglisten er tom lige nu. Åbn sidemenuen (pil øverst til venstre) for at tilføje de første spillere!"
         )
     else:
-        # Tilføj medaljer til top 3 for hyggens skyld
         visnings_df = rangliste_df[["Placering", "Navn"]].copy()
 
         def format_placering(p):
@@ -206,7 +251,6 @@ with tab_udfordr:
                 "👑 Du ligger nummer 1! Du kan ikke udfordre nogen over dig – du skal bare forsvare tronen."
             )
         else:
-            # Find de 1 eller 2 spillere lige over udfordreren
             mulige_placeringer = [
                 p for p in [udfordrer_placering - 1, udfordrer_placering - 2] if p >= 1
             ]
@@ -238,7 +282,6 @@ with tab_udfordr:
                     & (kampe_df["Modstander_ID"] == modstander_id)
                 ]
                 if not tidligere_kampe.empty:
-                    # Find nyeste kampdato
                     datoer = pd.to_datetime(
                         tidligere_kampe["Dato"], format="%Y-%m-%d", errors="coerce"
                     ).dropna()
@@ -277,7 +320,6 @@ with tab_udfordr:
                         valgt_udfordrer_navn if udfordrer_vandt else modstander_navn
                     )
 
-                    # Gem kampen i historikken
                     gem_kamp(
                         {
                             "Dato": i_dag,
@@ -289,7 +331,6 @@ with tab_udfordr:
                         }
                     )
 
-                    # Hvis udfordreren vandt, bytter de to spillere præcis plads
                     if udfordrer_vandt:
                         idx_udf = rangliste_df.index[
                             rangliste_df["Spiller_ID"] == udfordrer_id
@@ -322,6 +363,5 @@ with tab_historik:
             ["Dato", "Udfordrer_Navn", "Modstander_Navn", "Vinder"]
         ].copy()
         vis_kampe.columns = ["Dato", "Udfordrer", "Udfordret", "Vinder"]
-        # Vis nyeste kampe øverst
         vis_kampe = vis_kampe.iloc[::-1]
         st.dataframe(vis_kampe, use_container_width=True, hide_index=True)
