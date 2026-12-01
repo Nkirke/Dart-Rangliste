@@ -5,7 +5,7 @@ from streamlit_gsheets import GSheetsConnection
 
 st.set_page_config(page_title="HGF Dart Rangliste", layout="centered")
 
-# Klubfarver fra dine billeder: Dyb Blå (#001489) og Klar Rød (#F50A14)
+# Klubfarver: Dyb Blå (#001489) og Klar Rød (#F50A14)
 HGF_BLAA = "#001489"
 HGF_ROED = "#F50A14"
 
@@ -39,18 +39,21 @@ st.markdown(
     }}
     </style>
     <div class="hgf-header">HGF DART RANGLISTE</div>
-    <div class="hgf-sub">Klubmesterskab &amp; Udfordringer</div>
     """,
     unsafe_allow_html=True,
 )
 
-# Forbindelse til Google Sheets
 conn = st.connection("gsheets", type=GSheetsConnection)
 
 
 def indlaes_rangliste():
-    df = conn.read(worksheet="Rangliste", ttl=0)
     kolonner = ["Spiller_ID", "Placering", "Navn"]
+    try:
+        df = conn.read(worksheet="Rangliste", ttl=60)
+    except Exception as e:
+        st.error(f"Kunne ikke læse arket 'Rangliste': {e}")
+        return pd.DataFrame(columns=kolonner)
+
     if df is None or df.empty or "Spiller_ID" not in df.columns:
         return pd.DataFrame(columns=kolonner)
 
@@ -74,13 +77,12 @@ def gem_rangliste(df):
         df["Placering"] = range(1, len(df) + 1)
     else:
         df = pd.DataFrame(columns=["Spiller_ID", "Placering", "Navn"])
-    # Ryd arket først, så slettede rækker ikke efterlader "spøgelsesdata" i bunden
     conn.clear(worksheet="Rangliste")
     conn.update(worksheet="Rangliste", data=df)
+    st.cache_data.clear()
 
 
 def indlaes_kampe():
-    df = conn.read(worksheet="Kampe", ttl=0)
     kolonner = [
         "Dato",
         "Udfordrer_ID",
@@ -89,6 +91,12 @@ def indlaes_kampe():
         "Modstander_Navn",
         "Vinder",
     ]
+    try:
+        df = conn.read(worksheet="Kampe", ttl=60)
+    except Exception as e:
+        st.warning(f"Kunne ikke læse arket 'Kampe' ({e}). Tjek at fanen hedder 'Kampe'.")
+        return pd.DataFrame(columns=kolonner)
+
     if df is None or df.empty or "Dato" not in df.columns:
         return pd.DataFrame(columns=kolonner)
 
@@ -105,22 +113,70 @@ def indlaes_kampe():
     return df.reset_index(drop=True)
 
 
-def gem_kamp(ny_kamp_dict):
-    kampe_df = indlaes_kampe()
+def gem_kamp(ny_kamp_dict, nuvaerende_kampe_df):
     ny_raekke = pd.DataFrame([ny_kamp_dict])
-    kampe_df = pd.concat([kampe_df, ny_raekke], ignore_index=True)
+    opdateret_df = pd.concat([nuvaerende_kampe_df, ny_raekke], ignore_index=True)
     conn.clear(worksheet="Kampe")
-    conn.update(worksheet="Kampe", data=kampe_df)
+    conn.update(worksheet="Kampe", data=opdateret_df)
+    st.cache_data.clear()
+
+
+def indlaes_statistik():
+    kolonner = ["Dato", "Spiller_ID", "Navn", "Avg", "Luk", "Bedste_Leg"]
+    try:
+        df = conn.read(worksheet="Statistik", ttl=60)
+    except Exception as e:
+        st.warning(f"Kunne ikke læse arket 'Statistik' ({e}). Tjek at fanen hedder 'Statistik'.")
+        return pd.DataFrame(columns=kolonner)
+
+    if df is None or df.empty or "Spiller_ID" not in df.columns:
+        return pd.DataFrame(columns=kolonner)
+
+    df = df.dropna(subset=["Spiller_ID"]).copy()
+    if df.empty:
+        return pd.DataFrame(columns=kolonner)
+
+    df["Spiller_ID"] = pd.to_numeric(df["Spiller_ID"], errors="coerce")
+    df["Avg"] = pd.to_numeric(df["Avg"], errors="coerce").fillna(0.0)
+    df["Luk"] = pd.to_numeric(df["Luk"], errors="coerce").fillna(0)
+    df["Bedste_Leg"] = pd.to_numeric(df["Bedste_Leg"], errors="coerce").fillna(0)
+
+    df = df.dropna(subset=["Spiller_ID"])
+    df["Spiller_ID"] = df["Spiller_ID"].astype(int)
+    df["Luk"] = df["Luk"].astype(int)
+    df["Bedste_Leg"] = df["Bedste_Leg"].astype(int)
+    return df.reset_index(drop=True)
+
+
+def gem_statistik(nye_raekker_liste, nuvaerende_stat_df):
+    nye_df = pd.DataFrame(nye_raekker_liste)
+    opdateret_df = pd.concat([nuvaerende_stat_df, nye_df], ignore_index=True)
+    conn.clear(worksheet="Statistik")
+    conn.update(worksheet="Statistik", data=opdateret_df)
+    st.cache_data.clear()
+
+
+def parse_tal(tekst, er_decimaltal=False):
+    rent = str(tekst).strip().replace(",", ".")
+    if not rent:
+        return 0.0 if er_decimaltal else 0
+    try:
+        val = float(rent)
+        if val < 0:
+            return None
+        return round(val, 2) if er_decimaltal else int(round(val))
+    except ValueError:
+        return None
 
 
 rangliste_df = indlaes_rangliste()
 kampe_df = indlaes_kampe()
+stat_df = indlaes_statistik()
 
 # --- SIDEMENU: TILFØJ / REDIGER / SLET SPILLERE ---
 with st.sidebar:
     st.header("👤 Spiller-administration")
 
-    # 1. Tilføj ny spiller
     st.subheader("Tilføj ny spiller")
     with st.form("ny_spiller_form", clear_on_submit=True):
         nyt_navn = st.text_input("Navn", placeholder="F.eks. Henrik Jensen")
@@ -158,7 +214,6 @@ with st.sidebar:
 
     st.divider()
 
-    # 2. Rediger eller slet spiller
     if not rangliste_df.empty:
         st.subheader("Ret eller slet spiller")
         spiller_valg_liste = [
@@ -199,21 +254,24 @@ with st.sidebar:
                 st.toast("Spiller slettet og placeringer opdateret! 🗑️")
                 st.rerun()
 
+    st.divider()
+    if st.button("🔄 Opdater data fra ark", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+
 # --- HOVEDFANER ---
 tab_rangliste, tab_udfordr, tab_historik = st.tabs(
     ["🏆 Rangliste", "⚔️ Udfordr & Registrer kamp", "📜 Kamp-historik"]
 )
 
-# --- FANE 1: SELVE RANGLISTEN ---
+# --- FANE 1: SELVE RANGLISTEN MED STATISTIK ---
 with tab_rangliste:
-    st.subheader("Aktuel stilling")
+    st.subheader("Aktuel stilling & statistik")
     if rangliste_df.empty:
         st.info(
             "Ranglisten er tom lige nu. Åbn sidemenuen (pil øverst til venstre) for at tilføje de første spillere!"
         )
     else:
-        visnings_df = rangliste_df[["Placering", "Navn"]].copy()
-
         def format_placering(p):
             if p == 1:
                 return "🥇 1"
@@ -223,7 +281,53 @@ with tab_rangliste:
                 return "🥉 3"
             return f"#{p}"
 
-        visnings_df["Placering"] = visnings_df["Placering"].apply(format_placering)
+        raekker = []
+        for _, row in rangliste_df.iterrows():
+            s_id = int(row["Spiller_ID"])
+            spiller_stats = (
+                stat_df[stat_df["Spiller_ID"] == s_id]
+                if not stat_df.empty
+                else pd.DataFrame()
+            )
+
+            if not spiller_stats.empty:
+                gyldige_avg = spiller_stats[spiller_stats["Avg"] > 0]["Avg"]
+                if not gyldige_avg.empty:
+                    sidste_10_avg = f"{gyldige_avg.tail(10).mean():.2f}"
+                    bedste_avg = f"{gyldige_avg.max():.2f}"
+                else:
+                    sidste_10_avg = "-"
+                    bedste_avg = "-"
+
+                gyldige_luk = spiller_stats[spiller_stats["Luk"] > 0]["Luk"]
+                hoejeste_luk = f"{int(gyldige_luk.max())}" if not gyldige_luk.empty else "-"
+
+                gyldige_legs = spiller_stats[spiller_stats["Bedste_Leg"] > 0][
+                    "Bedste_Leg"
+                ]
+                bedste_leg = (
+                    f"{int(gyldige_legs.min())} pile"
+                    if not gyldige_legs.empty
+                    else "-"
+                )
+            else:
+                sidste_10_avg = "-"
+                bedste_avg = "-"
+                hoejeste_luk = "-"
+                bedste_leg = "-"
+
+            raekker.append(
+                {
+                    "Placering": format_placering(int(row["Placering"])),
+                    "Navn": row["Navn"],
+                    "Average": sidste_10_avg,
+                    "Bedste Average": bedste_avg,
+                    "Højeste Luk": hoejeste_luk,
+                    "Bedste Leg": bedste_leg,
+                }
+            )
+
+        visnings_df = pd.DataFrame(raekker)
         st.dataframe(visnings_df, use_container_width=True, hide_index=True)
 
 # --- FANE 2: UDFORDR & REGISTRER KAMP ---
@@ -272,7 +376,6 @@ with tab_udfordr:
             modstander_navn = modstander_row["Navn"]
             modstander_placering = int(modstander_row["Placering"])
 
-            # Tjek 6-dages cooldown mod præcis denne modstander
             cooldown_aktiv = False
             naeste_mulige_dato = None
 
@@ -302,56 +405,130 @@ with tab_udfordr:
                     f"Du kan udfordre vedkommende igen fra d. **{naeste_mulige_dato}**."
                 )
             else:
-                st.write(
-                    f"**Kamp:** {valgt_udfordrer_navn} (#{udfordrer_placering}) vs. {modstander_navn} (#{modstander_placering})"
-                )
-                vinder_valg = st.radio(
-                    "3. Hvem vandt kampen?",
-                    [
-                        f"🏆 {valgt_udfordrer_navn} vandt (vi bytter plads!)",
-                        f"🛡️ {modstander_navn} vandt (ingen ændring på listen)",
-                    ],
-                )
-
-                if st.button("Registrer kampresultat ✅", use_container_width=True):
-                    i_dag = datetime.now().strftime("%Y-%m-%d")
-                    udfordrer_vandt = vinder_valg.startswith("🏆")
-                    vinder_navn = (
-                        valgt_udfordrer_navn if udfordrer_vandt else modstander_navn
+                with st.form("registrer_kamp_form"):
+                    st.write(
+                        f"**Kamp:** {valgt_udfordrer_navn} (#{udfordrer_placering}) vs. {modstander_navn} (#{modstander_placering})"
+                    )
+                    vinder_valg = st.radio(
+                        "3. Hvem vandt kampen?",
+                        [
+                            f"🏆 {valgt_udfordrer_navn} vandt (vi bytter plads!)",
+                            f"🛡️ {modstander_navn} vandt (ingen ændring på listen)",
+                        ],
                     )
 
-                    gem_kamp(
-                        {
-                            "Dato": i_dag,
-                            "Udfordrer_ID": udfordrer_id,
-                            "Udfordrer_Navn": valgt_udfordrer_navn,
-                            "Modstander_ID": modstander_id,
-                            "Modstander_Navn": modstander_navn,
-                            "Vinder": vinder_navn,
-                        }
+                    st.divider()
+                    st.write("**4. Kampstatistik (valgfrit – lad felterne stå tomme hvis ikke relevant)**")
+
+                    col_stat1, col_stat2 = st.columns(2)
+                    with col_stat1:
+                        st.markdown(f"**{valgt_udfordrer_navn}**")
+                        udf_avg_str = st.text_input(
+                            "Kamp Average", placeholder="F.eks. 54,2"
+                        )
+                        udf_luk_str = st.text_input(
+                            "Højeste Luk", placeholder="F.eks. 112"
+                        )
+                        udf_leg_str = st.text_input(
+                            "Bedste Leg (antal pile)", placeholder="F.eks. 18"
+                        )
+
+                    with col_stat2:
+                        st.markdown(f"**{modstander_navn}**")
+                        mod_avg_str = st.text_input(
+                            "Kamp Average", placeholder="F.eks. 51,8"
+                        )
+                        mod_luk_str = st.text_input(
+                            "Højeste Luk", placeholder="F.eks. 96"
+                        )
+                        mod_leg_str = st.text_input(
+                            "Bedste Leg (antal pile)", placeholder="F.eks. 21"
+                        )
+
+                    gem_kamp_knap = st.form_submit_button(
+                        "Registrer kampresultat ✅", use_container_width=True
                     )
 
-                    if udfordrer_vandt:
-                        idx_udf = rangliste_df.index[
-                            rangliste_df["Spiller_ID"] == udfordrer_id
-                        ][0]
-                        idx_mod = rangliste_df.index[
-                            rangliste_df["Spiller_ID"] == modstander_id
-                        ][0]
+                    if gem_kamp_knap:
+                        udf_avg = parse_tal(udf_avg_str, er_decimaltal=True)
+                        udf_luk = parse_tal(udf_luk_str, er_decimaltal=False)
+                        udf_leg = parse_tal(udf_leg_str, er_decimaltal=False)
+                        mod_avg = parse_tal(mod_avg_str, er_decimaltal=True)
+                        mod_luk = parse_tal(mod_luk_str, er_decimaltal=False)
+                        mod_leg = parse_tal(mod_leg_str, er_decimaltal=False)
 
-                        rangliste_df.at[idx_udf, "Placering"] = modstander_placering
-                        rangliste_df.at[idx_mod, "Placering"] = udfordrer_placering
-                        gem_rangliste(rangliste_df)
+                        if None in [udf_avg, udf_luk, udf_leg, mod_avg, mod_luk, mod_leg]:
+                            st.error("Tjek at der kun er indtastet gyldige tal i statistikfelterne.")
+                        elif udf_avg > 180 or mod_avg > 180:
+                            st.error("Kamp Average kan ikke være over 180.")
+                        elif udf_luk > 170 or mod_luk > 170:
+                            st.error("Højeste luk kan ikke være over 170.")
+                        else:
+                            i_dag = datetime.now().strftime("%Y-%m-%d")
+                            udfordrer_vandt = vinder_valg.startswith("🏆")
+                            vinder_navn = (
+                                valgt_udfordrer_navn if udfordrer_vandt else modstander_navn
+                            )
 
-                        st.success(
-                            f"Tillykke {valgt_udfordrer_navn}! Du overtager #{modstander_placering}, og {modstander_navn} rykker ned på #{udfordrer_placering}."
-                        )
-                    else:
-                        st.info(
-                            f"{modstander_navn} forsvarede sin plads! Placeringerne forbliver uændrede."
-                        )
+                            gem_kamp(
+                                {
+                                    "Dato": i_dag,
+                                    "Udfordrer_ID": udfordrer_id,
+                                    "Udfordrer_Navn": valgt_udfordrer_navn,
+                                    "Modstander_ID": modstander_id,
+                                    "Modstander_Navn": modstander_navn,
+                                    "Vinder": vinder_navn,
+                                },
+                                kampe_df,
+                            )
 
-                    st.rerun()
+                            nye_stats = []
+                            if udf_avg > 0 or udf_luk > 0 or udf_leg > 0:
+                                nye_stats.append(
+                                    {
+                                        "Dato": i_dag,
+                                        "Spiller_ID": udfordrer_id,
+                                        "Navn": valgt_udfordrer_navn,
+                                        "Avg": udf_avg,
+                                        "Luk": int(udf_luk),
+                                        "Bedste_Leg": int(udf_leg),
+                                    }
+                                )
+                            if mod_avg > 0 or mod_luk > 0 or mod_leg > 0:
+                                nye_stats.append(
+                                    {
+                                        "Dato": i_dag,
+                                        "Spiller_ID": modstander_id,
+                                        "Navn": modstander_navn,
+                                        "Avg": mod_avg,
+                                        "Luk": int(mod_luk),
+                                        "Bedste_Leg": int(mod_leg),
+                                    }
+                                )
+                            if nye_stats:
+                                gem_statistik(nye_stats, stat_df)
+
+                            if udfordrer_vandt:
+                                idx_udf = rangliste_df.index[
+                                    rangliste_df["Spiller_ID"] == udfordrer_id
+                                ][0]
+                                idx_mod = rangliste_df.index[
+                                    rangliste_df["Spiller_ID"] == modstander_id
+                                ][0]
+
+                                rangliste_df.at[idx_udf, "Placering"] = modstander_placering
+                                rangliste_df.at[idx_mod, "Placering"] = udfordrer_placering
+                                gem_rangliste(rangliste_df)
+
+                                st.success(
+                                    f"Tillykke {valgt_udfordrer_navn}! Du overtager #{modstander_placering}, og {modstander_navn} rykker ned på #{udfordrer_placering}."
+                                )
+                            else:
+                                st.info(
+                                    f"{modstander_navn} forsvarede sin plads! Placeringerne forbliver uændrede."
+                                )
+
+                            st.rerun()
 
 # --- FANE 3: KAMP-HISTORIK ---
 with tab_historik:
