@@ -3,7 +3,7 @@ import pandas as pd
 import streamlit as st
 from streamlit_gsheets import GSheetsConnection
 
-st.set_page_config(page_title="HGF Dart Rangliste", layout="centered")
+st.set_page_config(page_title="HGF Dart Rangliste", layout="wide")
 
 # Klubfarver: Dyb Blå (#001489) og Klar Rød (#F50A14)
 HGF_BLAA = "#001489"
@@ -44,6 +44,12 @@ st.markdown(
 )
 
 conn = st.connection("gsheets", type=GSheetsConnection)
+
+
+def format_dk_tal(val):
+    if val is None or pd.isna(val) or float(val) <= 0:
+        return "-"
+    return f"{float(val):.2f}".replace(".", ",")
 
 
 def indlaes_rangliste():
@@ -90,6 +96,7 @@ def indlaes_kampe():
         "Modstander_ID",
         "Modstander_Navn",
         "Vinder",
+        "Kamp_ID",
     ]
     try:
         df = conn.read(worksheet="Kampe", ttl=60)
@@ -110,6 +117,17 @@ def indlaes_kampe():
 
     df["Udfordrer_ID"] = df["Udfordrer_ID"].astype(int)
     df["Modstander_ID"] = df["Modstander_ID"].astype(int)
+
+    if "Kamp_ID" not in df.columns:
+        df["Kamp_ID"] = range(1, len(df) + 1)
+    else:
+        df["Kamp_ID"] = pd.to_numeric(df["Kamp_ID"], errors="coerce")
+        manglende = df["Kamp_ID"].isna()
+        if manglende.any():
+            start_id = int(df["Kamp_ID"].max()) + 1 if not df["Kamp_ID"].dropna().empty else 1
+            df.loc[manglende, "Kamp_ID"] = range(start_id, start_id + int(manglende.sum()))
+        df["Kamp_ID"] = df["Kamp_ID"].astype(int)
+
     return df.reset_index(drop=True)
 
 
@@ -122,7 +140,7 @@ def gem_kamp(ny_kamp_dict, nuvaerende_kampe_df):
 
 
 def indlaes_statistik():
-    kolonner = ["Dato", "Spiller_ID", "Navn", "Avg", "Luk", "Bedste_Leg"]
+    kolonner = ["Dato", "Spiller_ID", "Navn", "Avg", "Luk", "Bedste_Leg", "Kamp_ID"]
     try:
         df = conn.read(worksheet="Statistik", ttl=60)
     except Exception as e:
@@ -140,6 +158,11 @@ def indlaes_statistik():
     df["Avg"] = pd.to_numeric(df["Avg"], errors="coerce").fillna(0.0)
     df["Luk"] = pd.to_numeric(df["Luk"], errors="coerce").fillna(0)
     df["Bedste_Leg"] = pd.to_numeric(df["Bedste_Leg"], errors="coerce").fillna(0)
+
+    if "Kamp_ID" in df.columns:
+        df["Kamp_ID"] = pd.to_numeric(df["Kamp_ID"], errors="coerce")
+    else:
+        df["Kamp_ID"] = pd.NA
 
     df = df.dropna(subset=["Spiller_ID"])
     df["Spiller_ID"] = df["Spiller_ID"].astype(int)
@@ -293,8 +316,8 @@ with tab_rangliste:
             if not spiller_stats.empty:
                 gyldige_avg = spiller_stats[spiller_stats["Avg"] > 0]["Avg"]
                 if not gyldige_avg.empty:
-                    sidste_10_avg = f"{gyldige_avg.tail(10).mean():.2f}"
-                    bedste_avg = f"{gyldige_avg.max():.2f}"
+                    sidste_10_avg = format_dk_tal(gyldige_avg.tail(10).mean())
+                    bedste_avg = format_dk_tal(gyldige_avg.max())
                 else:
                     sidste_10_avg = "-"
                     bedste_avg = "-"
@@ -469,6 +492,11 @@ with tab_udfordr:
                             vinder_navn = (
                                 valgt_udfordrer_navn if udfordrer_vandt else modstander_navn
                             )
+                            ny_kamp_id = (
+                                1
+                                if kampe_df.empty
+                                else int(kampe_df["Kamp_ID"].max()) + 1
+                            )
 
                             gem_kamp(
                                 {
@@ -478,6 +506,7 @@ with tab_udfordr:
                                     "Modstander_ID": modstander_id,
                                     "Modstander_Navn": modstander_navn,
                                     "Vinder": vinder_navn,
+                                    "Kamp_ID": ny_kamp_id,
                                 },
                                 kampe_df,
                             )
@@ -492,6 +521,7 @@ with tab_udfordr:
                                         "Avg": udf_avg,
                                         "Luk": int(udf_luk),
                                         "Bedste_Leg": int(udf_leg),
+                                        "Kamp_ID": ny_kamp_id,
                                     }
                                 )
                             if mod_avg > 0 or mod_luk > 0 or mod_leg > 0:
@@ -503,6 +533,7 @@ with tab_udfordr:
                                         "Avg": mod_avg,
                                         "Luk": int(mod_luk),
                                         "Bedste_Leg": int(mod_leg),
+                                        "Kamp_ID": ny_kamp_id,
                                     }
                                 )
                             if nye_stats:
@@ -536,9 +567,94 @@ with tab_historik:
     if kampe_df.empty:
         st.info("Ingen kampe er registreret endnu.")
     else:
-        vis_kampe = kampe_df[
+        omvendt_df = kampe_df.iloc[::-1].reset_index(drop=True)
+        vis_kampe = omvendt_df[
             ["Dato", "Udfordrer_Navn", "Modstander_Navn", "Vinder"]
         ].copy()
         vis_kampe.columns = ["Dato", "Udfordrer", "Udfordret", "Vinder"]
-        vis_kampe = vis_kampe.iloc[::-1]
-        st.dataframe(vis_kampe, use_container_width=True, hide_index=True)
+
+        col_venstre, col_hoejre = st.columns([1.35, 1])
+
+        with col_venstre:
+            st.caption("Klik på en række for at se kampens statistik til højre:")
+            event = st.dataframe(
+                vis_kampe,
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+            )
+
+        with col_hoejre:
+            valgte_raekker = event.selection.rows if event and event.selection else []
+            if valgte_raekker:
+                valgt_kamp = omvendt_df.iloc[valgte_raekker[0]]
+                kamp_id = int(valgt_kamp["Kamp_ID"])
+                kamp_dato = str(valgt_kamp["Dato"])
+                spiller_a = str(valgt_kamp["Udfordrer_Navn"])
+                spiller_a_id = int(valgt_kamp["Udfordrer_ID"])
+                spiller_b = str(valgt_kamp["Modstander_Navn"])
+                spiller_b_id = int(valgt_kamp["Modstander_ID"])
+
+                st.markdown(f"**Kampdetaljer ({kamp_dato})**")
+
+                kamp_stats = (
+                    stat_df[stat_df["Kamp_ID"] == kamp_id]
+                    if not stat_df.empty and "Kamp_ID" in stat_df.columns
+                    else pd.DataFrame()
+                )
+
+                # Fallback hvis en kamp er fra før Kamp_ID blev gemt på statistik-rækker
+                if kamp_stats.empty and not stat_df.empty:
+                    kamp_stats = stat_df[
+                        (stat_df["Dato"].astype(str) == kamp_dato)
+                        & (stat_df["Spiller_ID"].isin([spiller_a_id, spiller_b_id]))
+                    ]
+
+                def hent_spiller_kamp_tal(s_id, s_navn):
+                    if kamp_stats.empty:
+                        return None
+                    r = kamp_stats[kamp_stats["Spiller_ID"] == s_id]
+                    if r.empty:
+                        r = kamp_stats[kamp_stats["Navn"] == s_navn]
+                    return r.iloc[-1] if not r.empty else None
+
+                stat_a = hent_spiller_kamp_tal(spiller_a_id, spiller_a)
+                stat_b = hent_spiller_kamp_tal(spiller_b_id, spiller_b)
+
+                def fmt_avg(s):
+                    return format_dk_tal(s["Avg"]) if s is not None else "-"
+
+                def fmt_luk(s):
+                    if s is None or int(s["Luk"]) <= 0:
+                        return "-"
+                    return str(int(s["Luk"]))
+
+                def fmt_leg(s):
+                    if s is None or int(s["Bedste_Leg"]) <= 0:
+                        return "-"
+                    return str(int(s["Bedste_Leg"]))
+
+                detalje_tabel = pd.DataFrame(
+                    [
+                        {
+                            "": "Kamp Average",
+                            spiller_a: fmt_avg(stat_a),
+                            spiller_b: fmt_avg(stat_b),
+                        },
+                        {
+                            "": "Højeste Luk",
+                            spiller_a: fmt_luk(stat_a),
+                            spiller_b: fmt_luk(stat_b),
+                        },
+                        {
+                            "": "Bedste Leg",
+                            spiller_a: fmt_leg(stat_a),
+                            spiller_b: fmt_leg(stat_b),
+                        },
+                    ]
+                )
+
+                st.dataframe(detalje_tabel, use_container_width=True, hide_index=True)
+            else:
+                st.info("Klik på en kamp i tabellen til venstre for at vise statistikken her.")
